@@ -1,6 +1,6 @@
 {
   "name": "@cloudpss/rpc",
-  "description": "Rpc used in cloudpss, a simple shim of apache thrift",
+  "description": "Thrift-compatible Node.js RPC runtime and TypeScript code generator",
   "version": "0.6.0",
   "author": "CloudPSS",
   "license": "MIT",
@@ -17,6 +17,7 @@
   "main": "dist/index.js",
   "exports": {
     ".": "./dist/index.js",
+    "./runtime": "./dist/runtime.js",
     "./package.json": "./package.json"
   },
   "bin": {
@@ -28,9 +29,10 @@
     "build": "pnpm clean && tsc",
     "clean": "rimraf dist",
     "prepublishOnly": "pnpm build",
-    "test:build": "mkdirp ./test/thrift && node ./bin/cloudpss-rpc.js --gen markdown:suffix=md -o ./test/thrift ./test/room.thrift && pnpm format",
-    "test:server": "NODE_DEBUG=cloudpss/rpc node ./test/server.ts",
-    "test:client": "NODE_DEBUG=cloudpss/rpc node ./test/client.ts",
+    "test": "pnpm build && pnpm test:build && node --test test/*.test.mjs",
+    "test:build": "node ./bin/cloudpss-rpc.js -nowarn --gen markdown:suffix=md -o ./test/thrift ./test/room.thrift && node ./bin/cloudpss-rpc.js --allow-64bit-consts --out ./dist/fixtures ./test/fixtures/sample.thrift && prettier --write test/thrift && tsc -p test --allowJs false --noEmit false",
+    "test:server": "NODE_DEBUG=cloudpss/rpc node ./dist/test/test/server.js",
+    "test:client": "NODE_DEBUG=cloudpss/rpc node ./dist/test/test/client.js",
     "prepare": "husky || echo Failed to initialize husky",
     "format": "prettier --cache --cache-strategy content --write .",
     "lint": "eslint --cache --cache-location node_modules/.cache/eslint/ --cache-strategy content"
@@ -45,15 +47,10 @@
     "@cloudpss/lint-staged-config": "catalog:",
     "@cloudpss/prettier-config": "catalog:",
     "@cloudpss/tsconfig": "catalog:",
-    "mkdirp": "^3.0.1",
     "rimraf": "^6.1.4",
     "typescript": "^6.0.3"
   },
   "dependencies": {
-    "@types/node": "^26.6.6",
-    "@types/thrift": "^0.10.17"
-  },
-  "peerDependencies": {
-    "thrift": "0.25.0"
+    "@types/node": "^26.6.6"
   }
 }

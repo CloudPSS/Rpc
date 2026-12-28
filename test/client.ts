@@ -1,7 +1,6 @@
 import RoomService from './thrift/gen-nodejs/RoomService.js';
 import * as RoomService2 from './thrift/gen-nodejs/RoomService2.js';
-import { createClient } from '../dist/index.js';
-import { setTimeout } from 'node:timers/promises';
+import { createClient } from '@cloudpss/rpc';
 
 /** 创建 RPC 客户端 */
 export async function client(): Promise<void> {

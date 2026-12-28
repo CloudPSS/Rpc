@@ -34,13 +34,8 @@ try {
     throw "Docker failed to build the Linux Thrift compiler (exit code $LASTEXITCODE)."
   }
 
-  $packagePath = "$PSScriptRoot/../package.json"
-  $pkg = Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
-  $pkg.peerDependencies.thrift = "$lateset"
-
   Copy-Item -LiteralPath "$tempDir/thrift" -Destination "$PSScriptRoot/../bin/thrift" -Force
   Copy-Item -LiteralPath "$tempDir/thrift.exe" -Destination "$PSScriptRoot/../bin/thrift.exe" -Force
-  ConvertTo-Json $pkg | Out-File -LiteralPath $packagePath
   Write-Output "Updated bin/thrift and bin/thrift.exe to $lateset"
 } finally {
   Remove-Item -LiteralPath $tempDir -Force -Recurse

@@ -2,4 +2,4 @@
 
 import { runThrift } from './run-thrift.js';
 
-runThrift(process.argv.slice(2));
+process.exitCode = runThrift(process.argv.slice(2));

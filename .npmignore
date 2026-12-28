@@ -1,5 +1,7 @@
 /build/
 /test/
+/dist/test/
+/dist/fixtures/
 
 node_modules/
 

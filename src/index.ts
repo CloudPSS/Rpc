@@ -1,4 +1,4 @@
-export type { ServiceModule, Handler, Client } from './interfaces.js';
+export * from './runtime.js';
 
 export type { ClientOptions, ThriftClient } from './client.js';
 export { createClient } from './client.js';
