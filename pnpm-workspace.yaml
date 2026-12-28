@@ -1,2 +1,2 @@
 configDependencies:
-  '@cloudpss/pnpm-plugin-config': '~4.1.7'
+  '@cloudpss/pnpm-plugin-config': ~4.1.10
