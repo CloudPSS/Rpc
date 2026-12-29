@@ -109,7 +109,7 @@ function unionCheck(s: Struct): string {
     return `if (${count} !== 1) throw new $rpc.TProtocolException(${quote(`Expected one field for ${s.name}`)});`;
 }
 
-/** Read each property once, ignoring inherited values even for ordinary object inputs. */
+/** Share one property read between validation, default selection and serialization. */
 function ownFields(s: Struct): string[] {
     return s.fields.map((f, i) => `const $v${i} = $rpc.ownField($value, ${quote(f.name)});`);
 }

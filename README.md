@@ -27,7 +27,13 @@ service Store {
 pnpm exec cloudpss-rpc -out ./src/thrift ./rpc/example.thrift
 ```
 
-命令调用随包分发的 Thrift 编译器递归解析 IDL，再从各模块的 JSON 生成 `example_types.ts` 和 `Store.ts`。将输出目录纳入项目的 TypeScript 编译范围。推荐在 ESM 项目中使用 `module: "NodeNext"`，生成的相对导入使用 `.js` 扩展名。
+命令调用 Thrift 编译器递归解析 IDL，再从各模块的 JSON 生成 `example_types.ts` 和 `Store.ts`。将输出目录纳入项目的 TypeScript 编译范围。推荐在 ESM 项目中使用 `module: "NodeNext"`，生成的相对导入使用 `.js` 扩展名。
+
+`cloudpss-rpc` 和 `thrift` 默认使用随包分发的编译器。在 macOS、Linux ARM64 等平台，可设置环境变量 `THRIFT` 指向本机的原生编译器，建议使用 0.25.0 的绝对路径。指定的编译器无法执行时，命令会直接报错。
+
+```bash
+THRIFT=/opt/homebrew/bin/thrift pnpm exec cloudpss-rpc -out ./src/thrift ./rpc/example.thrift
+```
 
 - `-out dir` 或 `--out dir` 直接写入目标目录，`-o dir` 写入 `dir/gen-nodejs`。默认输出到 `./gen-nodejs`。
 - `-I dir` 添加 include 搜索路径，可重复使用。生成包含的模块时沿用原文件名，各模块与服务的输出文件名须唯一。
@@ -44,6 +50,8 @@ const input: InputOf<Entry> = { value: new Uint8Array([1, 2]) };
 const entry: Entry = createEntry(input);
 // entry.value 是 Buffer，entry.tags 是空数组。
 ```
+
+结构体工厂和序列化器都支持通过类的 getter 提供字段值，包括嵌套结构体。每次转换只读取每个字段一次，getter 抛出的异常会传给调用方。内置的原型属性（如 `Object.prototype.toString`）不会被当作字段值。
 
 ## 服务端
 
@@ -86,7 +94,8 @@ try {
 - `connect_timeout` 限制每轮连接的总耗时，包括握手、失败重试和等待，默认 0 表示不设期限。连接成功后清除该期限。设置了期限时，空闲超时从连接成功后开始计时。`timeout` 控制空闲超时事件，省略时沿用 `tls.timeout`。
 - 已交给套接字的请求在断线时失败，写入可能已生效，客户端不会重放。排队但尚未发送的请求会在重连后按顺序发送。`oneway` 调用在请求交给套接字后完成。
 - 客户端 `maxLength` 限制响应帧，默认上限为 2,147,483,647 字节。可按业务需要设更小的值。
-- `end()` 可重复调用，会停止重试、取消排队请求并结束连接。`destroy()` 立即中止连接。关闭后，已缓存的服务引用也无法发起新请求。
+- `end()` 停止重连，拒绝新调用并取消尚未发送的排队请求。已交给套接字的请求仍可接收响应，全部结束后再关闭连接。重复调用返回同一个 Promise。等待期间若对端断开，尚未收到响应的调用会失败。
+- `end()` 没有内置等待期限。如果对端一直没有响应，可调用 `destroy()` 立即中止连接并拒绝所有未完成的调用。
 
 ## 从 0.6.0 迁移
 

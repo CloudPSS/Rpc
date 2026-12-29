@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import {
   BinaryReader,
   BinaryWriter,
@@ -9,11 +10,12 @@ import {
   Type,
   createClient,
   createServer,
+  ownField,
 } from '../dist/index.js';
 import ObjectService from '../dist/test/dist/fixtures/ObjectService.js';
 import Diagnostics from '../dist/test/dist/fixtures/Diagnostics.js';
 import Names from '../dist/test/dist/fixtures/Names.js';
-import { LIMITS, MINIMUM, Mode, ObjectNotFound } from '../dist/test/dist/fixtures/common_types.js';
+import { LIMITS, MINIMUM, Mode, ObjectNotFound, createRef } from '../dist/test/dist/fixtures/common_types.js';
 import {
   BOUNDS,
   Fault,
@@ -92,11 +94,77 @@ test('a service can expose an RPC method named constructor', { timeout: 5000 }, 
   assert.deepEqual(received, Buffer.of(7));
 });
 
-test('wire presence ignores prototype fields and preserves explicitly supplied special names', () => {
+test('factories and writers read inherited options once without masking getter failures', () => {
+  /** Policy supplied by the caller. */
+  class Policy {
+    reads = 0;
+    /** @returns {number} Configured retention in days. */
+    get maxTtl() {
+      this.reads++;
+      return 365;
+    }
+  }
+  const policy = new Policy();
+  assert.equal(createGCOptions(policy).maxTtl, 365);
+  assert.equal(policy.reads, 1);
+  const output = new BinaryWriter();
+  writeGCOptions(output, policy);
+  assert.equal(readGCOptions(new BinaryReader(output.finish())).maxTtl, 365);
+  assert.equal(policy.reads, 2);
+  assert.equal(createGCOptions(Object.create({ dryRun: false })).dryRun, false);
+
+  const failure = new Error('invalid policy');
+  const broken = Object.create({
+    get maxTtl() {
+      throw failure;
+    },
+  });
+  assert.throws(
+    () => createGCOptions(broken),
+    (error) => error === failure,
+  );
+  assert.throws(
+    () => writeGCOptions(new BinaryWriter(), broken),
+    (error) => error === failure,
+  );
+});
+
+test('nested required fields from class getters reach the RPC handler', { timeout: 5000 }, async (t) => {
+  const expected = { path: ['child'], hash: 'hash' };
+  /** Reference supplied through prototype accessors. */
+  class Ref {
+    /** @returns {string[]} Path of the child. */
+    get path() {
+      return expected.path;
+    }
+    /** @returns {string} Hash of the child. */
+    get hash() {
+      return expected.hash;
+    }
+  }
+  const ref = new Ref();
+  assert.deepEqual(createRef(ref), expected);
+  const server = createServer().route('object', ObjectService, {
+    put(value) {
+      assert.deepEqual(value.refs, [expected]);
+      return 'stored';
+    },
+  });
+  const service = await connect(t, server, ObjectService);
+  assert.equal(await service.put({ value__ubjson: Buffer.alloc(0), refs: [ref] }), 'stored');
+});
+
+test('wire presence ignores built-in defaults and preserves explicitly supplied special names', () => {
   const missing = /Required field toString/;
   assert.throws(() => readTicket(new BinaryReader(Buffer.of(Type.Stop))), missing);
   assert.throws(() => writeTicket(new BinaryWriter(), {}), missing);
   assert.throws(() => createTicket(Object.create({ toString: 'inherited' })), missing);
+  const special = Object.create({
+    get toString() {
+      return 'ticket';
+    },
+  });
+  assert.equal(createTicket(special).toString, 'ticket');
   for (const ticket of [{ toString: '' }, { toString: 'ok', ['__proto__']: 'data', constructor: 'value' }]) {
     const output = new BinaryWriter();
     writeTicket(output, ticket);
@@ -124,6 +192,13 @@ test('Error properties do not materialize omitted wire fields when exceptions ar
     assert.ok(decoded instanceof LogError);
     assert.ok(Object.hasOwn(decoded, 'message'));
     assert.equal(decoded.message, message);
+  }
+});
+
+test('foreign built-in prototypes do not supply IDL fields', () => {
+  const error = runInNewContext('new Error()');
+  for (const key of ['name', 'message', '__proto__', 'constructor']) {
+    assert.equal(ownField(error, key), undefined);
   }
 });
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { createServer as createTcpServer } from 'node:net';
+import { createServer as createTcpServer, Socket } from 'node:net';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -16,6 +16,7 @@ import {
 } from '../dist/index.js';
 import RoomService from '../dist/test/test/thrift/gen-nodejs/RoomService.js';
 import * as RoomService2 from '../dist/test/test/thrift/gen-nodejs/RoomService2.js';
+import ObjectService from '../dist/test/dist/fixtures/ObjectService.js';
 
 /**
  * Listen on loopback, keeping cleanup independent of the outcome of the test.
@@ -209,23 +210,109 @@ test('exhausting TCP retries rejects queued calls and closes once', { timeout: 5
   assert.equal(closes, 1);
 });
 
-test('end and destroy settle in-flight calls and emit a single close', { timeout: 5000 }, async (t) => {
-  for (const action of ['end', 'destroy']) {
-    const received = signal();
-    const port = await listen(
-      t,
-      createTcpServer((socket) => socket.once('data', () => received.resolve())),
-    );
-    const client = connect(t, port, { max_attempts: Infinity });
-    let closed = 0;
-    client.on('close', () => closed++);
-    const pending = assert.rejects(client.get(RoomService).pppbool(true), /closed/);
-    await received.promise;
-    await client[action]();
-    await Promise.all([client.end(), pending]);
-    assert.equal(closed, 1);
+test(
+  'end waits for all submitted calls, including a delayed write after an earlier reply',
+  { timeout: 5000 },
+  async (t) => {
+    const release = signal();
+    t.after(release.resolve);
+    const server = createServer().route('object', ObjectService, {
+      stats: () => 'ready',
+      async put(data) {
+        await release.promise;
+        return data.value__ubjson.toString('hex');
+      },
+      ping() {
+        throw new Error('remote failure');
+      },
+    });
+    const client = connect(t, await listen(t, server), { max_attempts: Infinity });
+    const service = client.get('object', ObjectService);
+    assert.equal(await service.stats(), 'ready');
+    let closes = 0;
+    client.on('close', () => closes++);
+    client.on('reconnecting', () => assert.fail('unexpected retry'));
+    const put = service.put({ value__ubjson: Buffer.of(43) });
+    const failure = assert.rejects(service.ping(), { name: 'TApplicationException', message: 'remote failure' });
+    const closed = client.end();
+    const results = Promise.allSettled([put, closed]);
+    assert.equal(client.end(), closed);
     assert.equal(client.connected, false);
-  }
+    assert.throws(() => client.get(ObjectService), /closed/);
+    await assert.rejects(service.stats(), /closed/);
+    await failure;
+    assert.equal(closes, 0);
+    release.resolve();
+    assert.deepEqual(await results, [
+      { status: 'fulfilled', value: '2b' },
+      { status: 'fulfilled', value: undefined },
+    ]);
+    assert.equal(closes, 1);
+  },
+);
+
+test('end cancels unsent calls but drains a write accepted under backpressure', { timeout: 5000 }, async (t) => {
+  const received = [];
+  const server = createServer().route(RoomService2, {
+    b(value) {
+      received.push(value.length);
+      return value;
+    },
+    remove(id) {
+      received.push(id);
+    },
+  });
+  const port = await listen(t, server);
+  const spy = t.mock.method(Socket.prototype, 'connect');
+  const client = connect(t, port);
+  const socket = spy.mock.calls[0].this;
+  spy.mock.restore();
+  await once(client, 'connect');
+  const room = client.get(RoomService2);
+  socket.cork();
+  const data = Buffer.alloc(socket.writableHighWaterMark + 1, 42);
+  const accepted = room.b(data);
+  assert.ok(socket.writableNeedDrain);
+  const queued = assert.rejects(room.remove('unsent'), /closed/);
+  const closed = client.end();
+  socket.uncork();
+  const [reply] = await Promise.all([accepted, queued, closed]);
+  assert.deepEqual(reply, data);
+  assert.deepEqual(received, [data.length]);
+});
+
+test(
+  'destroy aborts in-flight calls even while end is waiting and emits a single close',
+  { timeout: 5000 },
+  async (t) => {
+    for (const graceful of [false, true]) {
+      const received = signal();
+      const port = await listen(
+        t,
+        createTcpServer((socket) => socket.once('data', () => received.resolve())),
+      );
+      const client = connect(t, port, { max_attempts: Infinity });
+      let closed = 0;
+      client.on('close', () => closed++);
+      const pending = assert.rejects(client.get(RoomService).pppbool(true), /closed/);
+      await received.promise;
+      const draining = graceful ? client.end() : undefined;
+      client.destroy();
+      if (graceful) assert.equal(client.end(), draining);
+      await Promise.all([client.end(), pending]);
+      assert.equal(closed, 1);
+      assert.equal(client.connected, false);
+    }
+  },
+);
+
+test('a disconnected peer settles end and rejects unfinished calls without retrying', { timeout: 5000 }, async (t) => {
+  const server = createTcpServer((socket) => socket.once('data', () => socket.end()));
+  const client = connect(t, await listen(t, server), { max_attempts: Infinity });
+  await once(client, 'connect');
+  client.on('reconnecting', () => assert.fail('unexpected retry'));
+  const failed = assert.rejects(client.get(RoomService).remove('id'), /connection closed/);
+  await Promise.all([client.end(), failed]);
 });
 
 test('server close drains accepted calls including oneway and sends the final reply', { timeout: 5000 }, async (t) => {

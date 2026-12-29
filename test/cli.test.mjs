@@ -12,19 +12,44 @@ const fixtures = fileURLToPath(new URL('./fixtures/', import.meta.url));
 /**
  * Run the actual CLI under an isolated working directory with spaces in the path.
  * @param {import('node:test').TestContext} t Test context.
- * @returns {{dir:string,run:(command:string,...args:string[])=>string}} Temporary project.
+ * @returns {{dir:string,env:NodeJS.ProcessEnv,run:(command:string,...args:string[])=>string}} Temporary project.
  */
 function project(t) {
   const dir = mkdtempSync(join(tmpdir(), 'rpc generator '));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env };
   const run = (command, ...args) =>
     execFileSync(process.execPath, [join(bin, command + '.js'), ...args], {
       cwd: dir,
+      env,
       encoding: 'utf8',
       stdio: 'pipe',
     });
-  return { dir, run };
+  return { dir, env, run };
 }
+
+test('both commands honor THRIFT and never silently fall back on failure', (t) => {
+  const { dir, env, run } = project(t);
+  for (const command of ['thrift', 'cloudpss-rpc']) {
+    // A distinct executable with a predictable --version result proves which command ran.
+    env.THRIFT = process.execPath;
+    assert.equal(run(command, '--version').trim(), process.version);
+    env.THRIFT = join(dir, 'missing compiler');
+    assert.throws(
+      () => run(command, '--version'),
+      (error) => error.status !== 0 && error.stderr.includes(env.THRIFT),
+    );
+  }
+});
+
+test('a THRIFT override invoking the package wrapper fails instead of recursing', (t) => {
+  const { env, run } = project(t);
+  env.THRIFT = process.execPath;
+  assert.throws(
+    () => run('thrift', join(bin, 'thrift.js'), '--version'),
+    (error) => error.status !== 0 && error.stderr.includes('Recursive THRIFT'),
+  );
+});
 
 test('native thrift keeps its JSON output, while cloudpss-rpc recursively generates TS and extra targets', (t) => {
   const { dir, run } = project(t);

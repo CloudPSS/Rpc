@@ -1,3 +1,4 @@
+import { isNativeError } from 'node:util/types';
 import { validateRecord } from './containers.js';
 import { TProtocolException } from './binary.js';
 
@@ -17,12 +18,31 @@ export {
 /** An omitted property such as constructor is still visible to TypeScript on an object literal. */
 export type Inherited<K extends PropertyKey> = (typeof Object.prototype)[K & keyof typeof Object.prototype];
 
-/** Inherited properties (including Error's default message) are not IDL fields. */
+/** Only an explicit getter may override a reserved prototype name on an input class. */
+function hasFieldGetter(value: object, key: PropertyKey): boolean {
+    let prototype = Reflect.getPrototypeOf(value);
+    while (prototype && prototype !== Object.prototype && prototype !== Error.prototype) {
+        const descriptor = Object.getOwnPropertyDescriptor(prototype, key);
+        // A different JS realm has its own Object.prototype and __proto__ accessor.
+        if (descriptor)
+            return descriptor.get !== undefined && (key !== '__proto__' || Reflect.getPrototypeOf(prototype) !== null);
+        prototype = Reflect.getPrototypeOf(prototype);
+    }
+    return false;
+}
+
+/** Read an IDL property once, including inherited values but excluding built-in defaults. */
 export function ownField<T extends object, K extends keyof T>(
     value: T,
     key: K,
 ): Exclude<T[K], Inherited<K>> | undefined {
-    if (value == null || !Object.hasOwn(value, key)) return;
+    if (value == null) return;
+    if (
+        !Object.hasOwn(value, key) &&
+        (Object.hasOwn(Object.prototype, key) || (Object.hasOwn(Error.prototype, key) && isNativeError(value))) &&
+        !hasFieldGetter(value, key)
+    )
+        return;
     const field = value[key];
     if (typeof field === 'function') throw new TProtocolException(`Unexpected function for field ${String(key)}`);
     return field as Exclude<T[K], Inherited<K>>;

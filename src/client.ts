@@ -124,20 +124,21 @@ export class ThriftClient extends EventEmitter {
         return this.#services.has(name);
     }
 
-    /** Cancel queued calls, stop reconnecting and flush writes already accepted by the socket. */
+    /** Cancel unsent calls and stop reconnecting. Wait for submitted calls to receive their replies. */
     // eslint-disable-next-line @typescript-eslint/promise-function-async -- Return the same Promise to every caller.
     end(): Promise<void> {
         this.#stop(new Error('RPC client is closed'));
         return this.#closed;
     }
 
-    /** Stop reconnecting and abort the current socket immediately. */
+    /** Abort all outstanding calls immediately, including while end() is waiting. */
     destroy(): void {
         this.#stop(new Error('RPC client is closed'), true);
     }
 
     /** Enter the terminal state, including when no socket exists between retries. */
     #stop(reason: Error, force = false): void {
+        if (force) this.#rejectPending(reason);
         if (this.#closing) {
             if (force) this.#socket?.destroy();
             return;
@@ -152,8 +153,19 @@ export class ThriftClient extends EventEmitter {
         } else if (force || !this.#ready) {
             this.#socket.destroy();
         } else {
-            this.#socket.destroySoon();
+            this.#closeIfDrained();
         }
+    }
+
+    /** Keep both halves of the socket open for replies, then flush any remaining oneway writes. */
+    #closeIfDrained(): void {
+        if (this.#closing && this.#pending.size === 0) this.#socket?.destroySoon();
+    }
+
+    /** Sent calls cannot be replayed, even if the connection failed before the first reply. */
+    #rejectPending(reason: Error): void {
+        for (const request of this.#pending.values()) request.reject(reason);
+        this.#pending.clear();
     }
 
     /** Notify listeners once, after the last socket has closed. */
@@ -201,8 +213,7 @@ export class ThriftClient extends EventEmitter {
         socket.once('close', () => {
             this.#ready = false;
             this.#socket = undefined;
-            for (const request of this.#pending.values()) request.reject(reason);
-            this.#pending.clear();
+            this.#rejectPending(reason);
             if (this.#closing) this.#finishClose();
             else this.#reconnect(reason);
         });
@@ -290,6 +301,7 @@ export class ThriftClient extends EventEmitter {
         } catch (error) {
             request.reject(error);
         }
+        this.#closeIfDrained();
     }
 }
 
