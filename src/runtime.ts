@@ -31,19 +31,32 @@ function hasFieldGetter(value: object, key: PropertyKey): boolean {
     return false;
 }
 
-/** Read an IDL property once, including inherited values but excluding built-in defaults. */
-export function ownField<T extends object, K extends keyof T>(
-    value: T,
-    key: K,
-): Exclude<T[K], Inherited<K>> | undefined {
-    if (value == null) return;
-    if (
+/** Only a built-in default inherited by the input needs to be suppressed. */
+function isInheritedDefault(value: object, key: PropertyKey): boolean {
+    return (
         !Object.hasOwn(value, key) &&
         (Object.hasOwn(Object.prototype, key) || (Object.hasOwn(Error.prototype, key) && isNativeError(value))) &&
         !hasFieldGetter(value, key)
+    );
+}
+
+/**
+ * Generated readers use a fixed property access so the JIT can specialize each field.
+ * Older bindings pass only the key. Both paths evaluate a user getter at most once.
+ */
+export function ownField<T extends object, K extends keyof T>(
+    value: T,
+    key: K,
+    read?: (input: T) => T[K],
+): Exclude<T[K], Inherited<K>> | undefined {
+    if (value == null) return;
+    // Normally one lookup covers both prototypes. Fall back to checking both if the chain changed.
+    if (
+        (Object.getPrototypeOf(Error.prototype) !== Object.prototype || key in Error.prototype) &&
+        isInheritedDefault(value, key)
     )
         return;
-    const field = value[key];
+    const field = read ? read(value) : value[key];
     if (typeof field === 'function') throw new TProtocolException(`Unexpected function for field ${String(key)}`);
     return field as Exclude<T[K], Inherited<K>>;
 }

@@ -24,10 +24,10 @@ export interface RoomInfo {
 }
 
 export function createRoomInfo($value: $rpc.InputOf<RoomInfo> = {}): RoomInfo {
-    const $v0 = $rpc.ownField($value, 'id');
-    const $v1 = $rpc.ownField($value, 'expires');
-    const $v2 = $rpc.ownField($value, 'username');
-    const $v3 = $rpc.ownField($value, 'password');
+    const $v0 = $rpc.ownField($value, 'id', ($v) => $v.id);
+    const $v1 = $rpc.ownField($value, 'expires', ($v) => $v.expires);
+    const $v2 = $rpc.ownField($value, 'username', ($v) => $v.username);
+    const $v3 = $rpc.ownField($value, 'password', ($v) => $v.password);
     return {
         id: $v0 ?? '',
         expires: $v1 ?? 0,
@@ -84,10 +84,10 @@ export function readRoomInfo($input: $rpc.BinaryReader): RoomInfo {
 
 export function writeRoomInfo($output: $rpc.BinaryWriter, $value: $rpc.InputOf<RoomInfo>): void {
     if ($value == null) throw new $rpc.TProtocolException('Expected RoomInfo');
-    const $v0 = $rpc.ownField($value, 'id');
-    const $v1 = $rpc.ownField($value, 'expires');
-    const $v2 = $rpc.ownField($value, 'username');
-    const $v3 = $rpc.ownField($value, 'password');
+    const $v0 = $rpc.ownField($value, 'id', ($v) => $v.id);
+    const $v1 = $rpc.ownField($value, 'expires', ($v) => $v.expires);
+    const $v2 = $rpc.ownField($value, 'username', ($v) => $v.username);
+    const $v3 = $rpc.ownField($value, 'password', ($v) => $v.password);
     $output.enter();
     if ($v0 != null) {
         $output.writeFieldBegin($rpc.Type.String, 1);

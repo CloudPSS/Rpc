@@ -109,9 +109,9 @@ function unionCheck(s: Struct): string {
     return `if (${count} !== 1) throw new $rpc.TProtocolException(${quote(`Expected one field for ${s.name}`)});`;
 }
 
-/** Share one property read between validation, default selection and serialization. */
+/** Keep a separate, statically named property access for each field. */
 function ownFields(s: Struct): string[] {
-    return s.fields.map((f, i) => `const $v${i} = $rpc.ownField($value, ${quote(f.name)});`);
+    return s.fields.map((f, i) => `const $v${i} = $rpc.ownField($value, ${quote(f.name)}, ($v) => $v.${f.name});`);
 }
 
 /** Select a default only for missing fields. Decoded values need no further conversion. */

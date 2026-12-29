@@ -111,7 +111,11 @@ test('factories and writers read inherited options once without masking getter f
   writeGCOptions(output, policy);
   assert.equal(readGCOptions(new BinaryReader(output.finish())).maxTtl, 365);
   assert.equal(policy.reads, 2);
+  // Previously generated bindings call ownField without a specialized reader.
+  assert.equal(ownField(policy, 'maxTtl'), 365);
+  assert.equal(policy.reads, 3);
   assert.equal(createGCOptions(Object.create({ dryRun: false })).dryRun, false);
+  assert.throws(() => createGCOptions({ maxTtl: () => 365 }), TProtocolException);
 
   const failure = new Error('invalid policy');
   const broken = Object.create({
@@ -127,6 +131,27 @@ test('factories and writers read inherited options once without masking getter f
     () => writeGCOptions(new BinaryWriter(), broken),
     (error) => error === failure,
   );
+});
+
+test('built-in defaults added after generation are never evaluated as input getters', () => {
+  const key = 'maxTtl';
+  assert.ok(!Object.hasOwn(Object.prototype, key));
+  Object.defineProperty(Object.prototype, key, {
+    configurable: true,
+    get() {
+      throw new Error('Unexpected read of Object.prototype.maxTtl');
+    },
+  });
+  try {
+    assert.equal(ownField({}, key), undefined);
+    assert.equal(createGCOptions({}).maxTtl, 180);
+    assert.equal(createGCOptions({ maxTtl: 365 }).maxTtl, 365);
+    const output = new BinaryWriter();
+    writeGCOptions(output, {});
+    assert.deepEqual(output.finish(), Buffer.of(Type.Stop));
+  } finally {
+    delete Object.prototype[key];
+  }
 });
 
 test('nested required fields from class getters reach the RPC handler', { timeout: 5000 }, async (t) => {
