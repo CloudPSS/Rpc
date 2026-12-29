@@ -140,8 +140,8 @@ export class Codecs {
         if (op) return `$input.read${op}()`;
         if (t.typeId === 'list' || t.typeId === 'set') {
             const elem = child(t, 'elem');
-            const list = `$rpc.readList($input, ${tag(elem)}, ($input) => ${this.read(elem)})`;
-            return t.typeId === 'list' ? list : `new globalThis.Set(${list})`;
+            const read = t.typeId === 'list' ? 'readList' : 'readSet';
+            return `$rpc.${read}($input, ${tag(elem)}, ($input) => ${this.read(elem)})`;
         }
         if (t.typeId === 'map') {
             const key = child(t, 'key');

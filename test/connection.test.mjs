@@ -251,6 +251,33 @@ test(
   },
 );
 
+test('calls made during drain cannot overtake queued frames', { timeout: 5000 }, async (t) => {
+  const received = [];
+  const server = createServer().route(RoomService, {
+    remove(id) {
+      received.push(id.length);
+    },
+  });
+  const port = await listen(t, server);
+  const spy = t.mock.method(Socket.prototype, 'connect');
+  const client = connect(t, port);
+  const socket = spy.mock.calls[0].this;
+  spy.mock.restore();
+  await once(client, 'connect');
+  const room = client.get(RoomService);
+  socket.cork();
+  const size = socket.writableHighWaterMark + 1;
+  const first = room.remove('x'.repeat(size));
+  assert.ok(socket.writableNeedDrain);
+  const queued = room.remove('ab');
+  const last = new Promise((resolve) => {
+    socket.prependOnceListener('drain', () => resolve(room.remove('abc')));
+  });
+  socket.uncork();
+  await Promise.all([first, queued, last]);
+  assert.deepEqual(received, [size, 2, 3]);
+});
+
 test('end cancels unsent calls but drains a write accepted under backpressure', { timeout: 5000 }, async (t) => {
   const received = [];
   const server = createServer().route(RoomService2, {

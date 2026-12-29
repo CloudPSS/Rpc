@@ -6,12 +6,22 @@ type Read<T> = (input: BinaryReader) => T;
 /** Write a single element. */
 type Write<T> = (output: BinaryWriter, value: T) => void;
 
-/** Lists and sets share their wire layout. */
+/** Decode a list in wire order. */
 export function readList<T>(input: BinaryReader, type: Type, read: Read<T>): T[] {
     input.enter();
     const count = input.readListBegin(type);
     const items: T[] = [];
     for (let i = 0; i < count; i++) items.push(read(input));
+    input.leave();
+    return items;
+}
+
+/** Sets use the list wire layout but need no intermediate array. */
+export function readSet<T>(input: BinaryReader, type: Type, read: Read<T>): Set<T> {
+    input.enter();
+    const count = input.readListBegin(type);
+    const items = new Set<T>();
+    for (let i = 0; i < count; i++) items.add(read(input));
     input.leave();
     return items;
 }
@@ -31,7 +41,25 @@ export function writeList<T>(
     output.leave();
 }
 
-/** Use own data properties even for map keys such as "__proto__". */
+/** Define an own entry even when the name conflicts with a prototype accessor. */
+function defineEntry<T>(result: Record<string, T>, name: string, value: T): void {
+    const descriptor = { __proto__: null, value, enumerable: true, writable: true, configurable: true };
+    Object.defineProperty(result, name, descriptor);
+}
+
+/** Normalize a factory's string map, taking a snapshot before converting nested values. */
+export function createRecord<I, O>(values: Record<string, I>, convert: (value: I) => O): Record<string, O> {
+    validateRecord(values);
+    const result: Record<string, O> = {};
+    for (const [name, item] of Object.entries(values)) {
+        const value = convert(item);
+        if (Object.hasOwn(Object.prototype, name)) defineEntry(result, name, value);
+        else result[name] = value;
+    }
+    return result;
+}
+
+/** Decode string keys to own data properties. */
 export function readRecord<T>(input: BinaryReader, key: Type, value: Type, read: Read<T>): Record<string, T> {
     input.enter();
     const count = input.readMapBegin(key, value);
@@ -39,11 +67,8 @@ export function readRecord<T>(input: BinaryReader, key: Type, value: Type, read:
     for (let i = 0; i < count; i++) {
         const name = input.readString();
         const item = read(input);
-        if (name === '__proto__') {
-            Object.defineProperty(result, name, { value: item, enumerable: true, writable: true, configurable: true });
-        } else {
-            result[name] = item;
-        }
+        if (name === '__proto__') defineEntry(result, name, item);
+        else result[name] = item;
     }
     input.leave();
     return result;

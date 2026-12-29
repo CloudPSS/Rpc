@@ -41,7 +41,9 @@ interface Pending {
 }
 
 /** Frames that have never been submitted to a socket can survive a reconnect. */
-interface Queued extends Pending {
+interface Queued {
+    /** Only this part needs to survive submission. */
+    request: Pending;
     /** Encoded frame, including its length header. */
     frame: Buffer;
     /** Resolve on submission instead of waiting for a response. */
@@ -113,7 +115,11 @@ export class ThriftClient extends EventEmitter {
         const module = typeof nameOrService === 'string' ? service : nameOrService;
         if (!module) throw new Error(`Service "${name}" is not registered`);
         const client = new module.Client({
-            call: async (method, write, read, oneway) => this.#call(name, method, write, read, oneway),
+            // eslint-disable-next-line @typescript-eslint/promise-function-async -- The executor also catches encoding errors.
+            call: (method, write, read, oneway) =>
+                new Promise((resolve, reject) => {
+                    this.#call(name, write, oneway, { method, read, resolve: resolve as Pending['resolve'], reject });
+                }),
         });
         this.#services.set(name, client);
         return client;
@@ -146,7 +152,7 @@ export class ThriftClient extends EventEmitter {
         this.#closing = true;
         clearTimeout(this.#retryTimer);
         clearTimeout(this.#connectTimer);
-        for (const request of this.#queue.values()) request.reject(reason);
+        for (const { request } of this.#queue.values()) request.reject(reason);
         this.#queue.clear();
         if (!this.#socket) {
             this.#finishClose();
@@ -236,47 +242,49 @@ export class ThriftClient extends EventEmitter {
     }
 
     /** Serialize before creating any persistent state for this request. */
-    // eslint-disable-next-line @typescript-eslint/promise-function-async -- The channel wraps synchronous encoding errors.
-    #call<T>(
-        service: string,
-        method: string,
-        write: (output: BinaryWriter) => void,
-        read: (input: BinaryReader) => T,
-        oneway: boolean,
-    ): Promise<T> {
+    #call(service: string, write: (output: BinaryWriter) => void, oneway: boolean, request: Pending): void {
         if (this.#closing) throw new Error('RPC client is closed');
         do {
             this.#seqid = this.#seqid === 0x7fff_ffff ? 1 : this.#seqid + 1;
         } while (this.#queue.has(this.#seqid) || this.#pending.has(this.#seqid));
         const seqid = this.#seqid;
         const output = new BinaryWriter();
-        output.writeMessageBegin(`${service}:${method}`, oneway ? MessageType.Oneway : MessageType.Call, seqid);
+        output.writeMessageBegin(`${service}:${request.method}`, oneway ? MessageType.Oneway : MessageType.Call, seqid);
         write(output);
         if (this.#closing) throw new Error('RPC client is closed');
         const frame = output.frame();
-        return new Promise<T>((resolve, reject) => {
-            this.#queue.set(seqid, { frame, oneway, method, read, resolve: resolve as Pending['resolve'], reject });
-            this.#flush();
-        });
+        const socket = this.#writableSocket();
+        if (socket && this.#queue.size === 0) this.#send(socket, seqid, frame, oneway, request);
+        else this.#queue.set(seqid, { frame, oneway, request });
+    }
+
+    /** A connected socket may still be waiting for drain. */
+    #writableSocket(): Socket | undefined {
+        const socket = this.#socket;
+        return socket && this.connected && !socket.writableNeedDrain ? socket : undefined;
+    }
+
+    /** Even a false write result means the frame was accepted. Never replay it. */
+    #send(socket: Socket, seqid: number, frame: Buffer, oneway: boolean, request: Pending): boolean {
+        try {
+            const writable = socket.write(frame);
+            if (oneway) request.resolve(undefined);
+            else this.#pending.set(seqid, request);
+            return writable;
+        } catch (error) {
+            request.reject(error);
+            socket.destroy(error as Error);
+            return false;
+        }
     }
 
     /** Submit queued frames in order until the socket signals backpressure. */
     #flush(): void {
-        const socket = this.#socket;
-        if (!socket || !this.connected || socket.writableNeedDrain) return;
-        for (const [seqid, { frame, oneway, ...request }] of this.#queue) {
+        const socket = this.#writableSocket();
+        if (!socket) return;
+        for (const [seqid, { frame, oneway, request }] of this.#queue) {
             this.#queue.delete(seqid);
-            try {
-                // Even a false return means the socket accepted this frame. Never replay it.
-                const writable = socket.write(frame);
-                if (oneway) request.resolve(undefined);
-                else this.#pending.set(seqid, request);
-                if (!writable) break;
-            } catch (error) {
-                request.reject(error);
-                socket.destroy(error as Error);
-                break;
-            }
+            if (!this.#send(socket, seqid, frame, oneway, request)) break;
         }
     }
 

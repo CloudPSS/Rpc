@@ -437,6 +437,22 @@ test('defaults are fresh and explicit zero, false and empty lists survive serial
   input.assertEnd();
 });
 
+test('set decoding consumes duplicates and preserves insertion order and the next field', () => {
+  const writer = new BinaryWriter();
+  writer.writeFieldBegin(Type.Set, 2);
+  writer.writeListBegin(Type.I32, 4);
+  for (const value of [3, 2, 3, 1]) writer.writeI32(value);
+  const key = '00112233-4455-6677-8899-aabbccddeeff';
+  writer.writeFieldBegin(Type.Uuid, 4);
+  writer.writeUuid(key);
+  writer.writeFieldStop();
+  const input = new BinaryReader(writer.finish());
+  const tree = readTree(input);
+  assert.deepEqual([...tree.ids], [3, 2, 1]);
+  assert.equal(tree.key, key);
+  input.assertEnd();
+});
+
 test('nested tree codecs preserve record keys, sets, bigint maps, UUID and union values', () => {
   const key = '12345678-1234-4321-8765-123456789abc';
   const payload = Uint8Array.of(99, 1, 2, 3, 99).subarray(1, 4);

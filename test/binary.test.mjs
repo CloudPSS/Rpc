@@ -8,6 +8,7 @@ import {
   TApplicationException,
   TProtocolException,
   Type,
+  createRecord,
   readRecord,
   writeRecord,
 } from '../dist/index.js';
@@ -121,6 +122,44 @@ test('strings require valid UTF-8 and preserve literal BOM and replacement chara
   assert.deepEqual(reader('00000001 c3').readBinary(), Buffer.of(0xc3));
 });
 
+test('UTF-8 lengths and consecutive fields survive exact fits and buffer growth', () => {
+  for (const text of [
+    '',
+    'a'.repeat(248),
+    '中'.repeat(82) + 'ab',
+    '🚀'.repeat(62),
+    '中'.repeat(83),
+    '\u{D800}',
+    '长'.repeat(22000),
+  ]) {
+    const writer = new BinaryWriter();
+    writer.writeString(text);
+    writer.writeString('end');
+    const bytes = Buffer.from(text);
+    const frame = writer.finish();
+    assert.equal(frame.readInt32BE(), bytes.length);
+    assert.deepEqual(frame.subarray(4, 4 + bytes.length), bytes);
+    const input = new BinaryReader(frame);
+    assert.equal(input.readString(), bytes.toString());
+    assert.equal(input.readString(), 'end');
+    input.assertEnd();
+    if (bytes.length > 0) {
+      frame[bytes.length + 3] = 0xff;
+      assert.throws(() => new BinaryReader(frame).readString(), TProtocolException);
+    }
+  }
+});
+
+test('record factories snapshot values before conversion and preserve special keys', () => {
+  const values = { ['__proto__']: 1, constructor: 2, toString: 3 };
+  const result = createRecord(values, (value) => {
+    values.toString = 4;
+    return value + 1;
+  });
+  assert.deepEqual(result, { ['__proto__']: 2, constructor: 3, toString: 4 });
+  assert.equal(Object.getPrototypeOf(result), Object.prototype);
+});
+
 test('string-keyed maps accept plain records and reject other JS containers', () => {
   const output = new BinaryWriter();
   const write = (values) =>
@@ -165,6 +204,7 @@ test('invalid arguments cannot silently coerce or wrap', () => {
     () => writer.writeString(null),
     () => writer.writeUuid('00112233-4455-6677-8899-aabbccddeezz'),
     () => writer.writeFieldBegin(Type.Stop, 1),
+    () => writer.writeFieldBegin(Type.I32, 0x8000),
     () => writer.writeListBegin(Type.String, -1),
     () => writer.writeMapBegin(Type.String, Type.I32, 0x8000_0000),
   ]) {
@@ -231,6 +271,20 @@ test('frame decoder handles every split of adjacent frames, including partial he
   const decoder = new FrameDecoder(bytes.length, (frame) => frames.push(frame));
   for (const byte of Buffer.concat([hex('00001000'), bytes])) decoder.push(Buffer.of(byte));
   assert.deepEqual(frames, [bytes]);
+});
+
+test('fragmented frames with uneven lengths preserve the next header and payload', () => {
+  for (const size of [257, 513, 65537, 1024 * 1024 + 7]) {
+    const payload = Buffer.alloc(size);
+    for (let i = 0; i < size; i++) payload[i] = i % 251;
+    const data = Buffer.concat([Buffer.alloc(4), payload, hex('00000001 ff')]);
+    data.writeInt32BE(size);
+    const frames = [];
+    const decoder = new FrameDecoder(size, (frame) => frames.push(frame));
+    const step = size < 1024 ? 71 : 65536;
+    for (let pos = 0; pos < data.length; pos += step) decoder.push(data.subarray(pos, pos + step));
+    assert.deepEqual(frames, [payload, Buffer.of(255)]);
+  }
 });
 
 test('frame decoder rejects invalid lengths on the fourth header byte and bounds partial frames', () => {

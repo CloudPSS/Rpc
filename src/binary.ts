@@ -152,8 +152,10 @@ export class BinaryWriter extends Nesting {
     /** 写入字段类型和有符号字段编号。 */
     writeFieldBegin(type: Type, id: number): void {
         minimumSize(type);
-        this.writeByte(type);
-        this.writeI16(id);
+        checkInteger(id, -0x8000, 0x7fff, 'i16');
+        const pos = this.#reserve(3);
+        this.#data[pos] = type;
+        this.#data.writeInt16BE(id, pos + 1);
     }
 
     /** 结束结构体的字段序列。 */
@@ -165,8 +167,9 @@ export class BinaryWriter extends Nesting {
     writeListBegin(type: Type, size: number): void {
         minimumSize(type);
         checkInteger(size, 0, MAX_LENGTH, 'list size');
-        this.writeByte(type);
-        this.writeI32(size);
+        const pos = this.#reserve(5);
+        this.#data[pos] = type;
+        this.#data.writeInt32BE(size, pos + 1);
     }
 
     /** 写入 map 的键类型、值类型与键值对数量。 */
@@ -174,9 +177,10 @@ export class BinaryWriter extends Nesting {
         minimumSize(key);
         minimumSize(value);
         checkInteger(size, 0, MAX_LENGTH, 'map size');
-        this.writeByte(key);
-        this.writeByte(value);
-        this.writeI32(size);
+        const pos = this.#reserve(6);
+        this.#data[pos] = key;
+        this.#data[pos + 1] = value;
+        this.#data.writeInt32BE(size, pos + 2);
     }
 
     /** 写入单字节 0 或 1。 */
@@ -225,18 +229,22 @@ export class BinaryWriter extends Nesting {
     /** 按 UTF-8 字节数写入字符串。 */
     writeString(value: string): void {
         if (typeof value !== 'string') throw new TProtocolException('Expected string');
-        const size = Buffer.byteLength(value);
-        this.writeI32(size);
-        const pos = this.#reserve(size);
-        this.#data.write(value, pos, size, 'utf8');
+        // 每个 UTF-16 码元最多写入三个字节。空间足够时直接编码，省去预先扫描。
+        const pos = this.#offset;
+        if (pos + 4 + value.length * 3 > this.#data.length) this.#reserve(4 + Buffer.byteLength(value));
+        const size = this.#data.write(value, pos + 4, 'utf8');
+        this.#data.writeInt32BE(size, pos);
+        this.#offset = pos + 4 + size;
     }
 
     /** 复制二进制视图覆盖的字节。 */
     writeBinary(value: Uint8Array): void {
         if (!isUint8Array(value)) throw new TProtocolException('Expected Uint8Array');
-        this.writeI32(value.byteLength);
-        const pos = this.#reserve(value.byteLength);
-        this.#data.set(value, pos);
+        const size = value.byteLength;
+        checkInteger(size, 0, MAX_LENGTH, 'binary size');
+        const pos = this.#reserve(4 + size);
+        this.#data.writeInt32BE(size, pos);
+        this.#data.set(value, pos + 4);
     }
 
     /** 将带连字符的 UUID 写成 16 字节。 */
@@ -377,9 +385,15 @@ export class BinaryReader extends Nesting {
     /** 解码给定字节数的 UTF-8。 */
     #string(size: number): string {
         const pos = this.#take(size);
+        // 短串只在遇到替换字符时区分合法 U+FFFD 与解码错误。大串先校验，避免为无效输入分配大字符串。
+        let value: string | undefined;
+        if (size <= 64 * 1024) {
+            value = this.#data.toString('utf8', pos, pos + size);
+            if (!value.includes('\u{FFFD}')) return value;
+        }
         const bytes = this.#data.subarray(pos, pos + size);
         if (!isUtf8(bytes)) throw new TProtocolException('Invalid UTF-8 string');
-        return bytes.toString('utf8');
+        return value ?? bytes.toString('utf8');
     }
 
     /** 读取带长度前缀的字符串。 */
@@ -508,9 +522,12 @@ export class FrameDecoder {
                 pos += this.#size;
             } else {
                 const end = Math.min(this.#size, this.#filled + chunk.length - pos);
-                const capacity = this.#partial?.length ?? 0;
-                if (!this.#partial || end > capacity) {
-                    const data = Buffer.allocUnsafe(Math.min(this.#size, Math.max(256, capacity * 2, end)));
+                if (!this.#partial || end > this.#partial.length) {
+                    // 从帧长向下折半，选能容纳已收数据的最小一档，避免为最后几个字节再复制整帧。
+                    const minimum = Math.max(256, end);
+                    let capacity = this.#size;
+                    while (capacity >>> 1 >= minimum) capacity >>>= 1;
+                    const data = Buffer.allocUnsafe(capacity);
                     this.#partial?.copy(data, 0, 0, this.#filled);
                     this.#partial = data;
                 }
